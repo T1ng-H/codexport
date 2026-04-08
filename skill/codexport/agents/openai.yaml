@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codexport"
+  short_description: "Port Claude Code skills into Codex-ready skills with reports."
+  default_prompt: "Use $codexport to convert this Claude Code skill, library, or plugin agent into a Codex-compatible skill with a migration report."
