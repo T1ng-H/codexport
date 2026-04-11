@@ -166,6 +166,108 @@ class CodexportTests(unittest.TestCase):
             self.assertIn("plugin agent", report.lower())
             self.assertIn("TaskCreate", report)
 
+    def test_converts_root_claude_repo_with_non_python_assets(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "ios-simulator-skill"
+            (source / "scripts").mkdir(parents=True)
+            (source / "README.md").write_text("# iOS Simulator Skill\n", encoding="utf-8")
+            (source / "scripts" / "setup.ps1").write_text(
+                "Write-Host 'See ~/.claude/skills/helpers and ~/.claude/CLAUDE.md'\n"
+                "$ClaudeDir = Join-Path $HomeDir '.claude'\n",
+                encoding="utf-8",
+            )
+            (source / "CLAUDE.md").write_text(
+                textwrap.dedent(
+                    """\
+                    # CLAUDE.md - Developer Guide
+
+                    This repository provides a Claude-oriented entry guide.
+
+                    Use `Read` and `Bash`.
+                    Follow `~/.claude/CLAUDE.md`.
+                    """
+                ),
+                encoding="utf-8",
+            )
+
+            output = root / "converted"
+            manifest = module.convert_source(source, output)
+
+            self.assertEqual(len(manifest["ported_skills"]), 1)
+            skill_dir = output / "ios-simulator-skill"
+            skill_md = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+            report = (skill_dir / "references" / "codexport-report.md").read_text(encoding="utf-8")
+            setup_ps1 = (skill_dir / "scripts" / "setup.ps1").read_text(encoding="utf-8")
+
+            self.assertTrue((skill_dir / "CLAUDE.md").exists())
+            self.assertIn("Source type: `claude-repo`", skill_md)
+            self.assertIn("~/.codex/AGENTS.md", skill_md)
+            self.assertIn("Primary instruction file", report)
+            self.assertIn("Repository-level CLAUDE/AGENTS instructions", report)
+            self.assertIn("~/.codex/skills/helpers", setup_ps1)
+            self.assertIn("~/.codex/AGENTS.md", setup_ps1)
+            self.assertIn("'.codex'", setup_ps1)
+
+    def test_converts_library_of_claude_repos_from_sibling_directories(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            library = root / "claude-library"
+            library.mkdir()
+            for name in ("alpha-repo", "beta-repo"):
+                repo_dir = library / name
+                repo_dir.mkdir()
+                (repo_dir / "README.md").write_text(f"# {name}\n", encoding="utf-8")
+                (repo_dir / "CLAUDE.md").write_text(
+                    textwrap.dedent(
+                        f"""\
+                        # {name}
+
+                        Use `Read`.
+                        """
+                    ),
+                    encoding="utf-8",
+                )
+
+            output = root / "converted"
+            manifest = module.convert_source(library, output)
+
+            self.assertEqual(
+                {entry["name"] for entry in manifest["ported_skills"]},
+                {"alpha-repo", "beta-repo"},
+            )
+            self.assertTrue((output / "alpha-repo" / "SKILL.md").exists())
+            self.assertTrue((output / "beta-repo" / "SKILL.md").exists())
+
+    def test_reconverts_claude_repo_without_copying_git_metadata(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "repo-with-git"
+            (source / ".git" / "objects" / "pack").mkdir(parents=True)
+            (source / ".git" / "objects" / "pack" / "pack.idx").write_text("git-pack\n", encoding="utf-8")
+            (source / "CLAUDE.md").write_text(
+                textwrap.dedent(
+                    """\
+                    # Repo Guide
+
+                    Use `Read`.
+                    """
+                ),
+                encoding="utf-8",
+            )
+
+            output = root / "converted"
+
+            module.convert_source(source, output)
+            generated_repo = output / "repo-with-git"
+            self.assertFalse((generated_repo / ".git").exists())
+
+            module.convert_source(source, output)
+            self.assertTrue((generated_repo / "SKILL.md").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -38,7 +38,11 @@ Codexport applies these rewrites automatically:
 - `~/.claude-config/skills` -> `~/.codex/skills`
 - `~/.claude/skills` -> `~/.codex/skills`
 - `.claude/skills` -> `.codex/skills`
+- `~/.claude/CLAUDE.md` -> `~/.codex/AGENTS.md`
+- `.claude/CLAUDE.md` -> `.codex/AGENTS.md`
 - `CLAUDE.md` -> `AGENTS.md`
+
+These rewrites are applied across UTF-8 text files, so shell scripts, PowerShell files, config files, and plain markdown docs can all be migrated together when they are text-readable.
 
 ## Manual Review Triggers
 
@@ -48,6 +52,7 @@ If a report mentions any of these, treat the migration as "ported but not fully 
 - `context: fork`
 - `fork_context`
 - approval-policy or permissions-policy language
+- repository-level `CLAUDE.md` instructions that act as a broad entry guide rather than a focused skill
 - plugin runtime assumptions that rely on Claude-specific install flows
 
 ## Heuristic

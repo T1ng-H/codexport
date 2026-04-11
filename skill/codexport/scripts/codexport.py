@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
+import stat
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 try:
@@ -14,23 +16,6 @@ try:
 except ImportError:  # pragma: no cover - optional dependency
     yaml = None
 
-
-TEXT_SUFFIXES = {
-    ".md",
-    ".txt",
-    ".py",
-    ".sh",
-    ".yaml",
-    ".yml",
-    ".json",
-    ".toml",
-    ".cfg",
-    ".ini",
-    ".js",
-    ".ts",
-    ".tsx",
-    ".jsx",
-}
 
 PATH_REWRITES = (
     ("~/.claude/CLAUDE.md", "~/.codex/AGENTS.md"),
@@ -44,6 +29,11 @@ PATH_REWRITES = (
     (".claude/skills/", ".codex/skills/"),
     (".claude/skills", ".codex/skills"),
     ("CLAUDE.md", "AGENTS.md"),
+)
+
+REGEX_PATH_REWRITES = (
+    (r"(?<![A-Za-z0-9_-])~\/\.claude(?![A-Za-z0-9_-])", "~/.codex"),
+    (r"(?<![A-Za-z0-9_-])\.claude(?![A-Za-z0-9_-])", ".codex"),
 )
 
 TOOL_MAPPINGS = {
@@ -83,11 +73,19 @@ MANUAL_REVIEW_PATTERNS = (
     ("permissions", "Permission-policy language was detected and should be reviewed for Codex."),
 )
 
+TREE_IGNORE_PATTERNS = (
+    ".git",
+    ".hg",
+    ".svn",
+    "__pycache__",
+)
+
 
 @dataclass
 class SourceEntry:
     source_path: Path
     source_type: str
+    instruction_path: Path | None = None
 
 
 @dataclass
@@ -101,6 +99,8 @@ class PortedSkill:
     detected_subagents: list[str]
     preserved_frontmatter_keys: list[str]
     manual_review_items: list[str]
+    primary_instruction_file: str
+    companion_docs: list[str] = field(default_factory=list)
 
 
 def split_frontmatter(text: str) -> tuple[str | None, str]:
@@ -162,6 +162,9 @@ def rewrite_paths(text: str) -> tuple[str, int]:
         if count:
             updated = updated.replace(old, new)
             replacements += count
+    for pattern, replacement in REGEX_PATH_REWRITES:
+        updated, count = re.subn(pattern, replacement, updated)
+        replacements += count
     return updated, replacements
 
 
@@ -174,7 +177,12 @@ def detect_tokens(text: str, candidates: dict[str, str]) -> list[str]:
     return found
 
 
-def detect_manual_review_items(raw_frontmatter: str | None, body: str, parsed_frontmatter: dict) -> list[str]:
+def detect_manual_review_items(
+    raw_frontmatter: str | None,
+    body: str,
+    parsed_frontmatter: dict,
+    source_type: str,
+) -> list[str]:
     items: list[str] = []
     searchable = "\n".join(filter(None, [raw_frontmatter or "", body]))
     for needle, note in MANUAL_REVIEW_PATTERNS:
@@ -185,6 +193,10 @@ def detect_manual_review_items(raw_frontmatter: str | None, body: str, parsed_fr
     if preserved_keys:
         items.append(
             "Non-standard frontmatter keys were preserved in the migration report for manual review."
+        )
+    if source_type in {"claude-repo", "library-claude-repo"}:
+        items.append(
+            "Repository-level CLAUDE/AGENTS instructions were ported as a single Codex skill and may need manual decomposition for finer-grained discovery."
         )
     return dedupe(items)
 
@@ -201,8 +213,16 @@ def dedupe(items: list[str]) -> list[str]:
 
 def copy_tree(source: Path, destination: Path) -> None:
     if destination.exists():
-        shutil.rmtree(destination)
-    shutil.copytree(source, destination)
+        shutil.rmtree(destination, onerror=handle_remove_readonly)
+    shutil.copytree(source, destination, ignore=shutil.ignore_patterns(*TREE_IGNORE_PATTERNS))
+
+
+def handle_remove_readonly(func, path, exc_info) -> None:
+    try:
+        os.chmod(path, stat.S_IWRITE)
+    except OSError:
+        pass
+    func(path)
 
 
 def rewrite_auxiliary_files(skill_dir: Path) -> int:
@@ -212,17 +232,38 @@ def rewrite_auxiliary_files(skill_dir: Path) -> int:
             continue
         if path.name == "SKILL.md":
             continue
-        if path.suffix.lower() not in TEXT_SUFFIXES:
-            continue
         try:
             content = path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
+        except (UnicodeDecodeError, OSError):
             continue
         updated, count = rewrite_paths(content)
         if count:
             path.write_text(updated, encoding="utf-8")
             rewrites += count
     return rewrites
+
+
+def discover_instruction_file(source: Path) -> Path | None:
+    for name in ("CLAUDE.md", "AGENTS.md"):
+        candidate = source / name
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def collect_companion_docs(source_path: Path, instruction_path: Path) -> list[str]:
+    if not source_path.is_dir():
+        return []
+
+    companion_docs: list[str] = []
+    for child in sorted(source_path.iterdir()):
+        if not child.is_file():
+            continue
+        if child == instruction_path:
+            continue
+        if child.suffix.lower() == ".md":
+            companion_docs.append(child.name)
+    return companion_docs
 
 
 def derive_description(parsed_frontmatter: dict, body: str, name: str) -> str:
@@ -246,15 +287,37 @@ def derive_description(parsed_frontmatter: dict, body: str, name: str) -> str:
 
 def discover_source_entries(source: Path) -> list[SourceEntry]:
     if (source / "SKILL.md").exists():
-        return [SourceEntry(source_path=source, source_type="skill")]
+        return [
+            SourceEntry(
+                source_path=source,
+                source_type="skill",
+                instruction_path=source / "SKILL.md",
+            )
+        ]
 
     entries: list[SourceEntry] = []
+
+    root_instruction = discover_instruction_file(source)
+    if root_instruction is not None:
+        entries.append(
+            SourceEntry(
+                source_path=source,
+                source_type="claude-repo",
+                instruction_path=root_instruction,
+            )
+        )
 
     skills_dir = source / "skills"
     if skills_dir.is_dir():
         for child in sorted(skills_dir.iterdir()):
             if child.is_dir() and (child / "SKILL.md").exists():
-                entries.append(SourceEntry(source_path=child, source_type="plugin-skill"))
+                entries.append(
+                    SourceEntry(
+                        source_path=child,
+                        source_type="plugin-skill",
+                        instruction_path=child / "SKILL.md",
+                    )
+                )
 
     agents_dir = source / "agents"
     if agents_dir.is_dir():
@@ -263,17 +326,34 @@ def discover_source_entries(source: Path) -> list[SourceEntry]:
                 continue
             entries.append(SourceEntry(source_path=child, source_type="plugin-agent"))
 
-    if entries:
-        return entries
-
     for child in sorted(source.iterdir()):
-        if child.is_dir() and (child / "SKILL.md").exists():
-            entries.append(SourceEntry(source_path=child, source_type="library-skill"))
+        if not child.is_dir():
+            continue
+        if (child / "SKILL.md").exists():
+            entries.append(
+                SourceEntry(
+                    source_path=child,
+                    source_type="library-skill",
+                    instruction_path=child / "SKILL.md",
+                )
+            )
+            continue
+        child_instruction = discover_instruction_file(child)
+        if child_instruction is not None:
+            entries.append(
+                SourceEntry(
+                    source_path=child,
+                    source_type="library-claude-repo",
+                    instruction_path=child_instruction,
+                )
+            )
 
     if entries:
         return entries
 
-    raise ValueError(f"No Claude Code skills or plugin agents found under {source}")
+    raise ValueError(
+        f"No Claude Code skills, repository guides, or plugin agents found under {source}"
+    )
 
 
 def build_compatibility_section(
@@ -282,13 +362,20 @@ def build_compatibility_section(
     preserved_keys: list[str],
     manual_review_items: list[str],
     source_type: str,
+    primary_instruction_name: str,
+    companion_docs: list[str],
 ) -> str:
     lines = [
         "## Compatibility Layer",
         "",
         f"- Source type: `{source_type}`",
+        f"- Primary instruction file: `{primary_instruction_name}`",
         "- Migration report: `references/codexport-report.md`",
     ]
+
+    if companion_docs:
+        joined = ", ".join(f"`{name}`" for name in companion_docs)
+        lines.append(f"- Preserved companion docs: {joined}")
 
     if detected_tools:
         lines.append("- Claude-native tools detected:")
@@ -350,23 +437,42 @@ def build_report(
     name: str,
     source_type: str,
     source_path: Path,
+    instruction_path: Path,
     path_rewrites: int,
     detected_tools: list[str],
     detected_subagents: list[str],
     preserved_keys: list[str],
     manual_review_items: list[str],
     raw_frontmatter: str | None,
+    companion_docs: list[str],
 ) -> str:
     lines = [
         f"# Codexport Report: {name}",
         "",
         f"- Source type: `{source_type}`",
         f"- Source path: `{source_path}`",
+        f"- Primary instruction file: `{instruction_path}`",
         f"- Path rewrites applied: `{path_rewrites}`",
         "",
+    ]
+
+    if companion_docs:
+        lines.extend(
+            [
+                "## Preserved Companion Docs",
+                "",
+            ]
+        )
+        for doc in companion_docs:
+            lines.append(f"- `{doc}`")
+        lines.append("")
+
+    lines.extend(
+        [
         "## Detected Claude Constructs",
         "",
-    ]
+        ]
+    )
 
     if detected_tools:
         lines.append("### Tools")
@@ -412,9 +518,12 @@ def build_report(
 
 
 def port_skill_entry(entry: SourceEntry, output_root: Path) -> PortedSkill:
-    raw_content = entry.source_path.read_text(encoding="utf-8") if entry.source_type == "plugin-agent" else (
-        entry.source_path / "SKILL.md"
-    ).read_text(encoding="utf-8")
+    if entry.source_type == "plugin-agent":
+        instruction_path = entry.source_path
+    else:
+        instruction_path = entry.instruction_path or entry.source_path / "SKILL.md"
+
+    raw_content = instruction_path.read_text(encoding="utf-8")
     raw_frontmatter, body = split_frontmatter(raw_content)
     parsed_frontmatter = parse_frontmatter(raw_frontmatter)
 
@@ -446,7 +555,13 @@ def port_skill_entry(entry: SourceEntry, output_root: Path) -> PortedSkill:
     detected_tools = detect_tokens(searchable_text, TOOL_MAPPINGS)
     detected_subagents = detect_tokens(searchable_text, SUBAGENT_MAPPINGS)
     preserved_keys = sorted(set(parsed_frontmatter.keys()) - {"name", "description"})
-    manual_review_items = detect_manual_review_items(raw_frontmatter, rewritten_body, parsed_frontmatter)
+    manual_review_items = detect_manual_review_items(
+        raw_frontmatter,
+        rewritten_body,
+        parsed_frontmatter,
+        entry.source_type,
+    )
+    companion_docs = collect_companion_docs(entry.source_path, instruction_path)
 
     compatibility_section = build_compatibility_section(
         detected_tools=detected_tools,
@@ -454,6 +569,8 @@ def port_skill_entry(entry: SourceEntry, output_root: Path) -> PortedSkill:
         preserved_keys=preserved_keys,
         manual_review_items=manual_review_items,
         source_type=entry.source_type,
+        primary_instruction_name=instruction_path.name,
+        companion_docs=companion_docs,
     )
     skill_markdown = build_skill_markdown(
         name=name,
@@ -467,12 +584,14 @@ def port_skill_entry(entry: SourceEntry, output_root: Path) -> PortedSkill:
         name=name,
         source_type=entry.source_type,
         source_path=entry.source_path,
+        instruction_path=instruction_path,
         path_rewrites=auxiliary_rewrites + body_rewrites,
         detected_tools=detected_tools,
         detected_subagents=detected_subagents,
         preserved_keys=preserved_keys,
         manual_review_items=manual_review_items,
         raw_frontmatter=raw_frontmatter,
+        companion_docs=companion_docs,
     )
     (destination / "references" / "codexport-report.md").write_text(report, encoding="utf-8")
 
@@ -486,6 +605,8 @@ def port_skill_entry(entry: SourceEntry, output_root: Path) -> PortedSkill:
         detected_subagents=detected_subagents,
         preserved_frontmatter_keys=preserved_keys,
         manual_review_items=manual_review_items,
+        primary_instruction_file=str(instruction_path),
+        companion_docs=companion_docs,
     )
 
 
