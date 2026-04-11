@@ -42,7 +42,7 @@ python -m unittest discover -s tests -v
 Validate the skill structure:
 
 ```powershell
-python C:\Users\AW\.codex\skills\.system\skill-creator\scripts\quick_validate.py skill/codexport
+python -X utf8 C:\Users\AW\.codex\skills\.system\skill-creator\scripts\quick_validate.py skill/codexport
 ```
 
 ## Current Status

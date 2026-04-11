@@ -58,7 +58,7 @@ Read [references/claude-to-codex-mapping.md](references/claude-to-codex-mapping.
 Run the standard skill validator on every generated skill before declaring the migration complete:
 
 ```powershell
-python C:\Users\AW\.codex\skills\.system\skill-creator\scripts\quick_validate.py <ported-skill-path>
+python -X utf8 C:\Users\AW\.codex\skills\.system\skill-creator\scripts\quick_validate.py <ported-skill-path>
 ```
 
 Then use [references/conversion-checklist.md](references/conversion-checklist.md) to do a final smoke check.

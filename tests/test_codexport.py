@@ -67,6 +67,37 @@ class CodexportTests(unittest.TestCase):
             self.assertIn("AskUserQuestion", report)
             self.assertIn("allowed-tools", report)
 
+    def test_rewrites_claude_agents_paths_to_codex_agents_paths(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "source-skill"
+            source.mkdir()
+            (source / "SKILL.md").write_text(
+                textwrap.dedent(
+                    """\
+                    ---
+                    name: claude-agents-rewrite
+                    description: Port AGENTS path references
+                    ---
+
+                    # Claude Agents Rewrite
+
+                    Update `~/.claude/CLAUDE.md` and `.claude/CLAUDE.md`.
+                    """
+                ),
+                encoding="utf-8",
+            )
+            output = root / "converted"
+
+            module.convert_source(source, output)
+
+            skill_md = (output / "claude-agents-rewrite" / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("~/.codex/AGENTS.md", skill_md)
+            self.assertIn(".codex/AGENTS.md", skill_md)
+            self.assertNotIn("~/.claude/AGENTS.md", skill_md)
+            self.assertNotIn(".claude/AGENTS.md", skill_md)
+
     def test_converts_skill_library_from_sibling_directories(self):
         module = load_module()
         with tempfile.TemporaryDirectory() as temp_dir:

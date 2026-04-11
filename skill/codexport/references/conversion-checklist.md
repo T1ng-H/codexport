@@ -19,7 +19,7 @@ Use this checklist after running `python scripts/codexport.py ...`.
 
 ## Validation
 
-- Run `quick_validate.py` on each generated skill
+- Run `python -X utf8 ...quick_validate.py` on each generated skill, especially on Windows where locale-default decoding can break on non-ASCII skill content
 - Open at least one generated `SKILL.md` and confirm known path rewrites were applied
 - If the output came from a library or plugin repo, spot-check more than one generated skill
 

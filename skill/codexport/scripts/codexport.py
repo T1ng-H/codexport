@@ -33,6 +33,10 @@ TEXT_SUFFIXES = {
 }
 
 PATH_REWRITES = (
+    ("~/.claude/CLAUDE.md", "~/.codex/AGENTS.md"),
+    ("~/.claude/AGENTS.md", "~/.codex/AGENTS.md"),
+    (".claude/CLAUDE.md", ".codex/AGENTS.md"),
+    (".claude/AGENTS.md", ".codex/AGENTS.md"),
     ("~/.claude-config/skills/", "~/.codex/skills/"),
     ("~/.claude-config/skills", "~/.codex/skills"),
     ("~/.claude/skills/", "~/.codex/skills/"),
