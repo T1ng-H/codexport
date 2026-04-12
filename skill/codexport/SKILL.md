@@ -47,7 +47,6 @@ python scripts/codexport.py --source C:\work\plugin-repo --output C:\work\ported
 
 The script writes:
 
-- One Codex skill folder per discovered source skill or plugin agent
 - One Codex skill folder per discovered source skill, repository guide, or plugin agent
 - `references/codexport-report.md` inside each generated skill
 - `codexport-manifest.json` at the output root
